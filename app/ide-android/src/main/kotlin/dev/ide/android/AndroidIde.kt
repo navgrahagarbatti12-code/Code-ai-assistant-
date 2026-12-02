@@ -70,8 +70,34 @@ object AndroidIde {
         }
     }
 
-    /** Heavy (file copy + project gen + JDT init) — call off the main thread. */
+    /** The engine this process is running, kept across the Activity that shows it being destroyed and recreated. */
+    @Volatile
+    private var liveSession: Session? = null
+
+    /**
+     * The process's session: the one already running if there is one, else a new one ([createSession]).
+     *
+     * The engine belongs to the process, not to the Activity. Android destroys a backgrounded Activity whenever
+     * it wants the memory (the process lives on), and the next launch used to build a whole new engine: back on
+     * the project picker, the open project reloaded, a build or run that was going stopped and started again.
+     * Reusing the engine lets a build go on while the app is minimized and be there when it comes back.
+     *
+     * Heavy the first time (file copy + project gen + JDT init) — call off the main thread.
+     */
+    @Synchronized
     fun bootstrap(context: Context): Session {
+        liveSession?.let { return it }
+        return createSession(context).also { liveSession = it }
+    }
+
+    /** End [session]: the user left the app for good. Closes its engine, so the next [bootstrap] starts a new one. */
+    @Synchronized
+    fun release(session: Session) {
+        if (liveSession === session) liveSession = null
+        session.backend.close()
+    }
+
+    private fun createSession(context: Context): Session {
         val startNs = System.nanoTime()
 
         // Pin the process word-size BEFORE any engine is created. On a 32-bit ARM process the engine collapses

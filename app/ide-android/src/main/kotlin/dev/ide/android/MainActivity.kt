@@ -46,6 +46,13 @@ import java.io.File
 private const val ADS_STARTUP_DELAY_MS = 5_000L
 
 /**
+ * Ads removed in this build. While true the app never asks for ad consent, never starts the AdMob SDK, and hands
+ * the UI [dev.ide.ui.backend.AdHost.None], so there is no ad slot, no full-screen ad and no "Show ads" setting.
+ * Set it to false to get CodeAssist's stock ad behaviour back.
+ */
+private const val ADS_REMOVED = true
+
+/**
  * The Android host. Bootstraps the real on-device engine ([AndroidIde]) off the main thread, then renders the
  * shared Compose IDE UI ([CodeAssistApp]) over the resulting [IdeBackend] — the same path the desktop runs.
  * The SAF/FileProvider plumbing lives in [AndroidFileOps]; the small host helpers (splash, "Save As" contract,
@@ -128,7 +135,7 @@ open class MainActivity : ComponentActivity() {
         // (see the LaunchedEffect below the ad host).
         // The plugin sandbox (this activity's subclass, in its own process) shows no ads, so it asks for no
         // ad consent either.
-        if (!inSandbox) adConsent.gather(this) { adConsentResolved.value = true }
+        if (!inSandbox && !ADS_REMOVED) adConsent.gather(this) { adConsentResolved.value = true }
 
         setContent {
             var backend by remember { mutableStateOf<IdeBackend?>(null) }
@@ -311,8 +318,8 @@ open class MainActivity : ComponentActivity() {
 
             // Android advertising bridge (native ads via AdMob + mediation). The consent hooks drive the
             // Settings "Manage ad consent" entry (UMP privacy options) and reopen the form on request.
-            val adHost = remember {
-                AndroidAdHost(
+            val adHost: dev.ide.ui.backend.AdHost = remember {
+                if (ADS_REMOVED) dev.ide.ui.backend.AdHost.None else AndroidAdHost(
                     privacyOptionsRequiredProvider = { adConsent.privacyOptionsRequired },
                     onShowPrivacyOptions = { adConsent.showPrivacyOptions(this@MainActivity) },
                     // The full-screen build interstitial needs the foreground Activity to show().
@@ -325,19 +332,19 @@ open class MainActivity : ComponentActivity() {
                 )
             }
             // Pooled native ads hold this Activity's context; destroy them with it.
-            DisposableEffect(adHost) { onDispose { adHost.close() } }
+            DisposableEffect(adHost) { onDispose { (adHost as? AndroidAdHost)?.close() } }
             // Start the Ads SDK only after the engine is up and launch has had time to settle. Initializing it
             // and loading the first ad stand up a WebView and run SDK work on the main thread, about a second of
             // dropped frames that used to land exactly while the project was opening. Slots shown before this
             // wait (see AndroidAdHost.start); one that is gone by then never requests.
             val engineUp = backend != null
             LaunchedEffect(engineUp, adConsentResolved.value) {
-                if (!engineUp || !adConsentResolved.value || inSandbox) return@LaunchedEffect
+                if (!engineUp || !adConsentResolved.value || inSandbox || ADS_REMOVED) return@LaunchedEffect
                 delay(ADS_STARTUP_DELAY_MS)
                 // Off the main thread, as the SDK asks: initialize() loads WebView classes and builds package
                 // contexts synchronously before its async part, and that stall showed up in ANR reports.
                 if (adConsent.canRequestAds) withContext(Dispatchers.IO) { initAds(applicationContext) }
-                adHost.start()
+                (adHost as? AndroidAdHost)?.start()
             }
 
             // A `.caproj` package or a `.zip` handed in via "Open with" goes to project import (a package's preview,
@@ -588,8 +595,12 @@ open class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Close the *active* engine (a project switch may have swapped it), not just the initial one.
-        session?.backend?.close()
+        // The engine is the process's, not this Activity's (see AndroidIde.bootstrap). Android also destroys a
+        // minimized Activity to reclaim memory while the process lives on; closing the engine then stopped the
+        // build or run that was going and sent the user back to the start. So it is closed only when the user
+        // really left (Back / finish), and then the *active* engine (a project switch may have swapped it).
+        val s = session ?: return
+        if (isFinishing) AndroidIde.release(s)
     }
 
     private fun extractStream(intent: Intent?): Uri? = when (intent?.action) {
