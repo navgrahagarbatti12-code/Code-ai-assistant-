@@ -425,7 +425,7 @@ internal class ProjectBackend(
         return withContext(Dispatchers.IO) {
             runCatching {
                 val next = mgr.importProjectFolder(Paths.get(sourceRootPath))
-                    ?: return@runCatching UiProjectResult(false, "That folder isn't a CodeAssist or Gradle project.")
+                    ?: return@runCatching UiProjectResult(false, mgr.importFailure ?: "That folder isn't a CodeAssist or Gradle project.")
                 ctx.swapEngine(next)
                 UiProjectResult(true, "Imported ${next.projectDisplayName()}", next.workspaceRoot.toString())
             }.getOrElse { e ->
