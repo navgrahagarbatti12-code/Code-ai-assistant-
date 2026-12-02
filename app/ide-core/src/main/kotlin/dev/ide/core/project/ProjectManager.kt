@@ -537,7 +537,16 @@ class ProjectManager private constructor(
         }
     }
 
+    /**
+     * Why the last [importExternalProject] returned null, in a sentence the user can act on; null when it has
+     * not failed. The import reports failure as null only, which the picker had to word as "not a Gradle
+     * project" even for a Gradle project whose scripts could not be read.
+     */
+    var importFailure: String? = null
+        private set
+
     fun importExternalProject(sourceDir: Path): IdeServices? {
+        importFailure = null
         // Already a CodeAssist workspace: adopt it verbatim. No importer claims such a folder -- there is no
         // foreign build system to translate, the workspace IS the model -- so before this it was rejected as
         // "not an importable Gradle project", and a project folder that had dropped out of the picker (moved
@@ -555,15 +564,27 @@ class ProjectManager private constructor(
             }
             return open(dest.toString())
         }
-        val importer = ProjectSyncService.importerFor(env.platform.extensions, sourceDir) ?: return null
+        val importer = ProjectSyncService.importerFor(env.platform.extensions, sourceDir) ?: run {
+            importFailure = "No Gradle build files (settings.gradle, build.gradle or their .kts forms) were found in that folder."
+            return null
+        }
         val detection = importer.detect(sourceDir)
         val name = detection?.name ?: sourceDir.fileName?.toString() ?: "project"
         val dest = uniqueProjectDir(name)
+        var cause: Throwable? = null
         val ok = runCatching {
             copyTree(sourceDir, dest)
             IdeServices.importExternalProjectAt(dest, sdk(), languageLevel, env)
+        }.onFailure {
+            cause = it
+            log.warn("importExternalProject: couldn't import $sourceDir", it)
         }.getOrDefault(false)
-        if (!ok) { runCatching { deleteTree(dest) }; return null }
+        if (!ok) {
+            runCatching { deleteTree(dest) }
+            importFailure = "The project's build scripts were found, but the project couldn't be imported" +
+                (cause?.message?.let { ": $it" } ?: ". The log has the details.")
+            return null
+        }
         return open(dest.toString())
     }
 
